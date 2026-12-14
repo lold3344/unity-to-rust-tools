@@ -1,0 +1,31 @@
+# Reads Unity project assets (.prefab, .asset, .meta, .unity, .renderTexture,
+# .anim, .texture2D, .mat, .physicMaterial, .overrideController, .flare) and
+# emits JSON meant for programmatic consumers.
+[package]
+name = "unity-parse"
+version = "0.1.0"
+description = "AI-oriented Unity project asset parser (.prefab/.asset/.meta/.unity/.anim/...) with JSON output and a SQLite GUID index"
+keywords = ["unity", "parser", "game", "migration", "rust"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "unity_parse"
+path = "src/lib.rs"
+
+[dependencies]
+indexmap = "2"
+yaml-rust2 = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+rayon = "1.10"
+walkdir = "2.5"
+clap = { version = "4.5", features = ["derive", "cargo"] }
+tempfile = "3.10"
+anyhow = "1.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
