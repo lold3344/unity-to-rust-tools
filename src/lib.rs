@@ -46,8 +46,9 @@ pub use model::{
     ObjectListEntry, ScanStats,
 };
 pub use parse::{
-    parse_bytes, parse_bytes_with_policy, parse_meta_file, parse_str, parse_str_full,
-    parse_str_with_policy, FileParser, HugePolicy, ParseOptions, ParseReport,
+    parse_bytes, parse_bytes_with_policy, parse_file, parse_file_with_policy, parse_meta_file,
+    parse_str, parse_str_full, parse_str_with_policy, FileParser, HugePolicy, ParseOptions,
+    ParseReport,
 };
 pub use stream::{
     extract_mono_script_pptrs, is_meta_entry, load_document, resolve_script_guid, stream_documents,
