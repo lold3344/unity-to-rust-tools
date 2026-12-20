@@ -22,6 +22,24 @@ AI agents, importers, migration tools.
 ```sh
 cargo build --release        # lib + `unity-parse` CLI
 cargo test                   # 13 tests
+python -m unittest discover -s tests -v  # KSP exporter tests (UnityPy not required)
+```
+
+## KSP recovery exporters
+
+`scripts/export_ksp_menu.py` recovers the main-menu scene data, TMP labels,
+font atlas, and localization fallbacks. `scripts/export_ksp_loading.py`
+recovers the loading scene's TMP/progress components and referenced splash
+images. Both read an installed KSP copy without modifying it, validate managed
+object round trips, and require the output directory to be outside both the
+game installation and this repository. Install the pinned UnityPy and
+TypeTreeGeneratorAPI versions listed in the exporter docstrings before use.
+Recovered JSON and PNG files are external runtime inputs and must not be
+committed.
+
+```sh
+python scripts/export_ksp_menu.py --game-root <KSP-install> --output <external-directory>
+python scripts/export_ksp_loading.py --game-root <KSP-install> --output <external-directory>
 ```
 
 ## CLI

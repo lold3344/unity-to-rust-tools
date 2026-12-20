@@ -53,6 +53,12 @@ the object fields. Use `data.get(&["m_Name"])` / `.child(...)` /
   built by `unity-parse index`.
 - `src/bin/unity_parse.rs` is an older alternative CLI kept for reference.
 - Remaining warnings: a few dead-code fields in `parse.rs`/`values.rs`.
+- `scripts/export_ksp_menu.py` and `scripts/export_ksp_loading.py` are
+  read-only KSP recovery tools. Their generated JSON/PNG outputs belong outside
+  both the game installation and repository; never commit recovered game data.
+- `python -m unittest discover -s tests -v` runs the standard-library menu
+  exporter tests. The symlink-overlap test may skip when Windows disallows
+  creating directory symlinks.
 
 ## Conventions
 
