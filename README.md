@@ -19,11 +19,22 @@ AI agents, importers, migration tools.
 
 ## Build
 
+Install the current stable [Rust toolchain](https://rustup.rs/) and Git.
+The repository is named `unity-to-rust-tools`; the library and primary CLI
+are named `unity-parse`.
+
 ```sh
+git clone https://github.com/lold3344/unity-to-rust-tools.git
+cd unity-to-rust-tools
 cargo build --release        # lib + `unity-parse` CLI
 cargo test                   # 13 tests
 python -m unittest discover -s tests -v  # KSP exporter tests (UnityPy not required)
 ```
+
+The core parser reads supported Unity text/YAML assets; it is not a Unity
+runtime or a C#-to-Rust transpiler. An extension alone does not guarantee that
+an arbitrary binary asset or AssetBundle can be parsed by the YAML CLI.
+The KSP recovery exporters below are separate tools with additional dependencies.
 
 ## KSP recovery exporters
 
@@ -98,6 +109,14 @@ object body is a `UnityNode` tree whose single root child is the class name
 | `src/yaml.rs` | YAML event plumbing |
 | `src/main.rs` | `unity-parse` CLI |
 | `tests/parser.rs` | Integration tests (tolerant parsing, scalars, sidecars) |
+
+## Reporting issues and sharing data
+
+Report bugs through [GitHub Issues](https://github.com/lold3344/unity-to-rust-tools/issues)
+with the command, toolchain version, error, and a minimal input you are allowed
+to share. Game installations, proprietary assets, and recovered JSON/PNG exports
+are not distributed with this project and must not be included in issues or
+pull requests. Use your own legally obtained data with the recovery exporters.
 
 ## License
 
