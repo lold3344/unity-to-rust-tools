@@ -1,5 +1,8 @@
 use unity_parse::values::PPtr;
-use unity_parse::{parse_file, parse_str, Document, Object, UnityNode, UnityValue};
+use unity_parse::{
+    parse_file, parse_str, parse_str_with_policy, AssetExtension, Document, Object, ParseOptions,
+    UnityNode,
+};
 
 /// Object bodies hold a single root node named after the class
 /// (`Material:`, `GameObject:`); its children are the object's fields.
@@ -46,6 +49,31 @@ fn unity_ids_stripped_components_and_pointers() {
 }
 
 #[test]
+fn configured_input_limit_rejects_string_and_byte_entry_points() {
+    let options = ParseOptions {
+        max_input_bytes: 4,
+        ..ParseOptions::default()
+    };
+    let text_error =
+        parse_str_with_policy("12345", "t.unity".into(), AssetExtension::Scene, &options)
+            .unwrap_err();
+    assert!(text_error
+        .to_string()
+        .contains("exceeds configured limit 4"));
+
+    let bytes_error = unity_parse::parse_bytes_with_policy(
+        b"12345",
+        "t.unity".into(),
+        AssetExtension::Scene,
+        &options,
+    )
+    .unwrap_err();
+    assert!(bytes_error
+        .to_string()
+        .contains("exceeds configured limit 4"));
+}
+
+#[test]
 fn asset_import_and_hex_data_round_trip() {
     let bytes = "00ff0180".repeat(64);
     let text = format!(
@@ -63,6 +91,28 @@ fn asset_import_and_hex_data_round_trip() {
 }
 
 #[test]
+fn multiple_yaml_roots_in_one_unity_document_are_reported_without_losing_later_documents() {
+    let text = concat!(
+        "--- !u!1 &1\n",
+        "GameObject:\n  m_Name: first\n",
+        "---\n",
+        "GameObject:\n  m_Name: unexpected-second-root\n",
+        "--- !u!1 &2\n",
+        "GameObject:\n  m_Name: last\n",
+    );
+    let file = parse_str(text, "t.unity").unwrap();
+    assert_eq!(file.documents.len(), 3);
+    assert_eq!(file.documents[0].as_object().unwrap().anchor, 1);
+    let error = match &file.documents[1] {
+        Document::Error(error) => error,
+        Document::Object(_) => panic!("multiple roots should produce an error record"),
+    };
+    assert!(!error.error.is_empty());
+    assert_eq!(file.documents[2].as_object().unwrap().anchor, 2);
+    assert!(file.has_errors);
+}
+
+#[test]
 fn malformed_headers_become_error_documents_not_panics() {
     // Tolerant mode: a bad document header must not abort the whole file.
     let text = "--- !u!1 &1\nGameObject:\n  m_Name: ok\n--- !u!2 &xx\nCamera: {}\n";
@@ -71,6 +121,56 @@ fn malformed_headers_become_error_documents_not_panics() {
     assert!(file.documents[0].as_object().is_some());
     assert!(file.documents[1].is_error());
     assert!(file.has_errors);
+}
+
+#[test]
+fn generated_header_mutations_preserve_valid_neighbors_and_line_numbers() {
+    for bad_header in [
+        "--- !u!x &bad",
+        "--- !u!1",
+        "--- !u!999999999999999999999 &7",
+    ] {
+        let text = format!(
+            "--- !u!1 &10\r\nGameObject:\r\n  m_Name: before\r\n{bad_header}\r\nGameObject:\r\n  m_Name: corrupt\r\n--- !u!1 &20\r\nGameObject:\r\n  m_Name: after\r\n"
+        );
+        let file = parse_str(&text, "generated.unity").unwrap();
+        assert_eq!(file.documents.len(), 3, "{bad_header}");
+        assert_eq!(file.documents[0].as_object().unwrap().anchor, 10);
+        let error = match &file.documents[1] {
+            Document::Error(error) => error,
+            Document::Object(_) => panic!("mutated header should be an error record"),
+        };
+        assert_eq!(error.line, 4);
+        assert_eq!(file.documents[2].as_object().unwrap().anchor, 20);
+    }
+}
+
+#[test]
+fn malformed_yaml_body_is_recorded_and_later_documents_are_recovered() {
+    let text = concat!(
+        "--- !u!1 &1\n",
+        "GameObject:\n  m_Name: [unterminated\n",
+        "--- !u!1 &2\n",
+        "GameObject:\n  m_Name: recovered\n",
+    );
+    let file = parse_str(text, "t.unity").unwrap();
+    assert_eq!(file.documents.len(), 2);
+    assert!(file.documents[0].is_error());
+    let recovered = file.documents[1].as_object().unwrap();
+    assert_eq!(recovered.anchor, 2);
+    assert_eq!(fields(recovered).str(&["m_Name"]), Some("recovered"));
+    assert!(file.has_errors);
+}
+
+#[test]
+fn empty_and_malformed_class_mappings_are_tolerant_error_records() {
+    for body in ["", "{}", "[]", "GameObject: null"] {
+        let text = format!("--- !u!1 &1\n{body}\n--- !u!1 &2\nGameObject:\n  m_Name: recovered\n");
+        let file = parse_str(&text, "t.unity").unwrap();
+        assert_eq!(file.documents.len(), 2, "body={body:?}");
+        assert!(file.documents[0].is_error(), "body={body:?}");
+        assert_eq!(file.documents[1].as_object().unwrap().anchor, 2);
+    }
 }
 
 #[test]
@@ -110,7 +210,13 @@ fn leaf_scalars_parse_unity_numeric_spellings() {
     let file = parse_str(text, "t.mat").unwrap();
     let doc = file.documents[0].as_object().unwrap();
     let floats = fields(doc).get(&["m_Floats"]).unwrap();
-    assert_eq!(floats.child("_Gain").and_then(|n| n.value.as_f64()), Some(0.1));
+    assert_eq!(
+        floats.child("_Gain").and_then(|n| n.value.as_f64()),
+        Some(0.1)
+    );
     // Unity hex float bits (0x3f800000 = 1.0f) decode to the raw integer.
-    assert_eq!(floats.child("_Hex").and_then(|n| n.value.as_i64()), Some(0x3f800000));
+    assert_eq!(
+        floats.child("_Hex").and_then(|n| n.value.as_i64()),
+        Some(0x3f800000)
+    );
 }

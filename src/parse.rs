@@ -33,6 +33,8 @@ pub struct ParseOptions {
     /// Try to recover from a corrupt document by skipping to the next
     /// `--- !u!` header instead of aborting the file.
     pub tolerant: bool,
+    /// Maximum UTF-8 input size accepted by the parser.
+    pub max_input_bytes: usize,
 }
 
 impl Default for ParseOptions {
@@ -41,6 +43,7 @@ impl Default for ParseOptions {
             huge_policy: HugePolicy::Summarize,
             huge_threshold: 1024,
             tolerant: true,
+            max_input_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -61,6 +64,18 @@ pub fn parse_file(path: impl AsRef<Path>) -> Result<FileData> {
 pub fn parse_file_with_policy(path: impl AsRef<Path>, opts: &ParseOptions) -> Result<FileData> {
     let path = path.as_ref();
     let asset_ext = classify_extension(path).ok_or_else(|| Error::unsupported_extension(path))?;
+    let size = std::fs::metadata(path)
+        .map_err(|e| Error::io(path, e))?
+        .len();
+    if size > opts.max_input_bytes as u64 {
+        return Err(Error::parse(
+            format!(
+                "input size {} exceeds configured limit {}",
+                size, opts.max_input_bytes
+            ),
+            1,
+        ));
+    }
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
     let mut file = parse_bytes_with_policy(&bytes, path.display().to_string(), asset_ext, opts)?;
     if asset_ext == AssetExtension::Meta {
@@ -118,6 +133,16 @@ pub fn parse_bytes_with_policy(
     asset_ext: AssetExtension,
     opts: &ParseOptions,
 ) -> Result<FileData> {
+    if bytes.len() > opts.max_input_bytes {
+        return Err(Error::parse(
+            format!(
+                "input size {} exceeds configured limit {}",
+                bytes.len(),
+                opts.max_input_bytes
+            ),
+            1,
+        ));
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::invalid_utf8(PathBuf::from(&file)))?;
     parse_str_with_policy(text, file, asset_ext, opts)
 }
@@ -129,6 +154,16 @@ pub fn parse_str_with_policy(
     asset_ext: AssetExtension,
     opts: &ParseOptions,
 ) -> Result<FileData> {
+    if text.len() > opts.max_input_bytes {
+        return Err(Error::parse(
+            format!(
+                "input size {} exceeds configured limit {}",
+                text.len(),
+                opts.max_input_bytes
+            ),
+            1,
+        ));
+    }
     let ext_str = asset_ext.as_str();
     let mut f = FileData::new(file, ext_str);
     let docs = parse_documents(text, asset_ext, opts)?;
@@ -246,20 +281,26 @@ fn split_documents(text: &str, _tolerant: bool) -> Vec<DocChunk> {
             line += 1;
             continue;
         }
-        if l.starts_with("--- ") || l == "---" {
-            if !cur.trim().is_empty() {
+        if l == "---" || l.starts_with("--- ") {
+            if !cur.is_empty() {
                 out.push(DocChunk {
-                    len: cur.len(),
                     text: std::mem::take(&mut cur),
                     line: cur_line,
-                    line_next: line,
                 });
             }
-            // Keep the `--- ...` line itself: it carries the class tag and
-            // anchor, needed to identify the document.
-            cur = String::from(l);
-            cur.push('\n');
-            cur_line = line;
+            // Keep Unity headers as document starts. A plain YAML `---` is
+            // retained inside the chunk so the parser can reject a second root.
+            if l.starts_with("--- ") {
+                cur = String::from(l);
+                cur.push('\n');
+                cur_line = line;
+            } else {
+                if cur.trim().is_empty() {
+                    cur_line = line;
+                }
+                cur.push_str(l);
+                cur.push('\n');
+            }
         } else {
             cur.push_str(l);
             cur.push('\n');
@@ -268,10 +309,8 @@ fn split_documents(text: &str, _tolerant: bool) -> Vec<DocChunk> {
     }
     if !cur.trim().is_empty() {
         out.push(DocChunk {
-            len: cur.len(),
             text: cur,
             line: cur_line,
-            line_next: line,
         });
     }
     out
@@ -280,8 +319,6 @@ fn split_documents(text: &str, _tolerant: bool) -> Vec<DocChunk> {
 struct DocChunk {
     text: String,
     line: usize,
-    line_next: usize,
-    len: usize,
 }
 
 fn parse_one_document(text: &str, doc_line: usize) -> Result<Document> {
@@ -301,19 +338,37 @@ fn parse_one_document(text: &str, doc_line: usize) -> Result<Document> {
     let body = body.trim_end();
     let object_name = class_name_owned(class_id as i64);
     if body.trim().is_empty() {
-        return Ok(Document::Object(Object {
-            object_name,
-            anchor,
-            line: doc_line,
-            data: UnityNode::root(""),
-        }));
+        return Err(Error::parse("empty Unity document body".into(), doc_line));
     }
     let docs = yaml_rust2::YamlLoader::load_from_str(body)
         .map_err(|e| Error::parse(format!("YAML: {}", e), doc_line))?;
-    let data = docs
-        .first()
-        .map(yaml_to_unity_node)
-        .unwrap_or_else(|| UnityNode::root(""));
+    if docs.len() != 1 {
+        return Err(Error::parse(
+            format!(
+                "expected one YAML root in Unity document, found {}",
+                docs.len()
+            ),
+            doc_line,
+        ));
+    }
+    let yaml_rust2::Yaml::Hash(root) = &docs[0] else {
+        return Err(Error::parse(
+            "expected a Unity class mapping".into(),
+            doc_line,
+        ));
+    };
+    if root.len() != 1
+        || !root
+            .values()
+            .next()
+            .is_some_and(|value| matches!(value, yaml_rust2::Yaml::Hash(_)))
+    {
+        return Err(Error::parse(
+            "expected one Unity class with mapping fields".into(),
+            doc_line,
+        ));
+    }
+    let data = yaml_to_unity_node(&docs[0]);
     Ok(Document::Object(Object {
         object_name,
         anchor,
@@ -351,6 +406,12 @@ fn parse_meta_documents(text: &str, _opts: &ParseOptions) -> Result<Vec<Document
     // and anchor 0; consumers read the tree nodes directly.
     let docs = yaml_rust2::YamlLoader::load_from_str(text)
         .map_err(|e| Error::parse(format!("YAML: {}", e), 1))?;
+    if docs.len() > 1 {
+        return Err(Error::parse(
+            format!("expected one YAML root in meta file, found {}", docs.len()),
+            1,
+        ));
+    }
     let data = docs
         .first()
         .map(yaml_to_unity_node)

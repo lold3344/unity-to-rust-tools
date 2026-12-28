@@ -5,11 +5,23 @@ component is decoded in full and must re-encode byte-identically.
 """
 import argparse
 import json
+import sys
 import tempfile
 from pathlib import Path
 
-from export_ksp_menu import (convert_schema, roundtrip_record, validate_roundtrips,
-                             validate_paths, source_file, pointer_file)
+try:
+    from export_ksp_menu import (ExportError, convert_schema, roundtrip_record, validate_roundtrips,
+                                 validate_paths, source_file, pointer_file)
+except ImportError:
+    from scripts.export_ksp_menu import (ExportError, convert_schema, roundtrip_record, validate_roundtrips,
+                                         validate_paths, source_file, pointer_file)
+
+
+def lookup_object(environment, path_id, *, file_name):
+    try:
+        return environment.objects[path_id]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"Missing object reference {file_name}:{path_id}") from exc
 
 
 def collect(root):
@@ -33,7 +45,7 @@ def collect(root):
     generator.load_local_dll_folder(str(data / 'Managed'))
     components, validation = [], []
     for pid in [126, 127, 128, 129, 182, 188, 192, 195, 197, 199, 203, 205, 206]:
-        obj = scene.objects[pid]
+        obj = lookup_object(scene, pid, file_name='level0')
         script = obj.parse_monobehaviour_head().m_Script.deref_parse_as_object()
         name = (script.m_Namespace + '.' if script.m_Namespace else '') + script.m_ClassName
         node = convert_schema(generator.get_nodes_up(script.m_AssemblyName, name),
@@ -48,8 +60,12 @@ def collect(root):
     images, references = {}, []
 
     def image(pointer):
-        name = pointer_file(scene, pointer)
-        obj = file(name).objects[pointer['m_PathID']]
+        try:
+            name = pointer_file(scene, pointer)
+            path_id = pointer['m_PathID']
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Malformed image pointer: {pointer!r}") from exc
+        obj = lookup_object(file(name), path_id, file_name=name)
         key = f"loading_{obj.path_id}.png"
         if key not in images:
             if obj.type.name not in ('Texture2D', 'Sprite'):
@@ -74,6 +90,24 @@ def collect(root):
                               generatorBackend='AssetStudio')), images
 
 
+def publish_loading(output, result, images):
+    validate_roundtrips(result['validation'], len(result['components']))
+    if result.get('schemaVersion') != 1:
+        raise ValueError('Unsupported loading export schema version')
+    serialized = json.dumps(result, ensure_ascii=False, indent=2)
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output, prefix='.loading-') as temporary:
+        stage = Path(temporary)
+        for name, image in images.items():
+            image.save(stage / name)
+        manifest = 'ksp_loading_recovered.json'
+        (stage / manifest).write_text(serialized, encoding='utf-8')
+        for name in images:
+            (stage / name).replace(output / name)
+        (stage / manifest).replace(output / manifest)
+    return output / manifest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--game-root', required=True, type=Path)
@@ -81,16 +115,7 @@ def main():
     args = parser.parse_args()
     root, output = validate_paths(args.game_root, args.output)
     result, images = collect(root)
-    output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output, prefix='.loading-') as temporary:
-        stage = Path(temporary)
-        for name, image in images.items():
-            image.save(stage / name)
-        manifest = 'ksp_loading_recovered.json'
-        (stage / manifest).write_text(json.dumps(result, indent=2), encoding='utf-8')
-        for name in images:
-            (stage / name).replace(output / name)
-        (stage / manifest).replace(output / manifest)
+    manifest = publish_loading(output, result, images)
     print(f'Validated {len(result["validation"])} components; exported {len(images)} images to {output}')
 
 

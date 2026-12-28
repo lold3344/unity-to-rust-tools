@@ -10,7 +10,6 @@
 //! eagerly; anything unparseable stays a [`UnityValue::Str`] with the raw
 //! text preserved so no information is lost.
 
-use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 /// Tag carried by a Unity YAML node: the per-document `!u!<class>` tag id,
@@ -201,21 +200,6 @@ impl UnityNode {
         }
     }
 
-    /// Attach children (builder style) for the `with_children` pattern
-    /// used by the parser.
-    pub(crate) fn with_children(mut self, children: Vec<UnityNode>) -> Self {
-        self.children = children;
-        self
-    }
-
-    /// Internal constructor the parser uses to flip the `is_map` marker.
-    pub(crate) fn default_is_map(is_map: bool) -> Self {
-        UnityNode {
-            is_map,
-            ..Default::default()
-        }
-    }
-
     /// Look up a child node by a path of keys, e.g.
     /// `node.get(&["m_Script"])` or `node.get(&["m_GameObject"])`.
     ///
@@ -367,21 +351,6 @@ impl Vector3 {
             z: float(node, "z")?,
         })
     }
-}
-
-// ---------------------------------------------------------------------------
-// Span-indexed map used by `compact` for deduplication of repeated children
-// sharing the same name (e.g. a logic sequence that repeats `m_Bones`).
-// Maps `name` → list of node indices (preserving insertion order).
-
-pub(crate) type NameIndex = IndexMap<String, Vec<usize>>;
-
-pub(crate) fn build_name_index(children: &[UnityNode]) -> NameIndex {
-    let mut index: NameIndex = IndexMap::new();
-    for (i, c) in children.iter().enumerate() {
-        index.entry(c.name.clone()).or_default().push(i);
-    }
-    index
 }
 
 #[cfg(test)]

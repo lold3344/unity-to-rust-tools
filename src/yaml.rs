@@ -53,7 +53,10 @@ fn document(header: &str, line: usize, body: &str, ids: &mut HashSet<i64>) -> Re
     ensure!(ids.insert(id), "duplicate fileID {id} at line {line}");
     let root = mapping(body, line).with_context(|| format!("fileID {id}, header line {line}"))?;
     ensure!(root.len() == 1, "expected one Unity class after line {line}");
-    let (class, data) = root.into_iter().next().unwrap();
+    let (class, data) = root
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("expected one Unity class after line {line}"))?;
     ensure!(data.is_object(), "expected fields for {class} after line {line}");
     Ok(Document { class, class_id: Some(class_id), file_id: Some(id.to_string()), stripped, line, data })
 }

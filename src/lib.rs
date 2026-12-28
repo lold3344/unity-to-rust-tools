@@ -37,8 +37,8 @@ pub use compact::{
 pub use error::{Error, Fatal, Location, ParseError, Result, ScanIssue};
 pub use guid::{guid_from_meta_text, parse_file_ids, FileIds, NAME_KEY, SELF_GUID_KEY};
 pub use index_db::{
-    parse_to_sqlite, query_script_guids, AssetRow, FileRow, GuidRow, IndexDb, ObjectRow, RefRow,
-    INDEX_DB_FILENAME, INDEX_DB_VERSION, INDEX_FILES_SUFFIX,
+    parse_to_sqlite, query_script_guids, AssetRow, FileRow, GuidRow, IndexDb,
+    ObjectRow, RefRow, INDEX_DB_FILENAME, INDEX_DB_VERSION, INDEX_FILES_SUFFIX,
 };
 pub use meta_index::{build_guids, GuidIndex, QuerySummary};
 pub use model::{
