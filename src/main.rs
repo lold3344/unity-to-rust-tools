@@ -1,34 +1,44 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use unity_parse::index_db;
-use unity_parse::{Document, PPtr, UnityNode, parse_file};
+use unity_parse::{parse_file, Document, PPtr, UnityNode};
 
 #[derive(Parser)]
-#[command(version, about, after_help="Output: UTF-8 JSON Lines. Use --limit 0 for all rows. Paths in the index are stored as given to the indexer.")]
+#[command(
+    version,
+    about,
+    after_help = "Output: UTF-8 JSON Lines. Use --limit 0 for all rows. Paths in the index are stored as given to the indexer."
+)]
 struct Cli {
     #[command(subcommand)]
     action: Action,
     /// Shared SQLite index. Defaults to unity.sqlite in the current directory.
-    #[arg(long, global=true)]
+    #[arg(long, global = true)]
     db: Option<PathBuf>,
 }
 
 #[derive(Args)]
 struct Page {
     /// Number of results; 0 = all.
-    #[arg(long, default_value_t=20)]
+    #[arg(long, default_value_t = 20)]
     limit: u32,
-    #[arg(long, default_value_t=0)]
+    #[arg(long, default_value_t = 0)]
     offset: u32,
 }
 
 impl Page {
-    fn count(&self) -> i64 { if self.limit == 0 { -1 } else { self.limit.into() } }
+    fn count(&self) -> i64 {
+        if self.limit == 0 {
+            -1
+        } else {
+            self.limit.into()
+        }
+    }
 }
 
 #[derive(Args)]
@@ -37,7 +47,7 @@ struct Select {
     #[arg(long)]
     class: Option<String>,
     /// Signed Unity object ID (document anchor), scoped to a source file.
-    #[arg(long, allow_negative_numbers=true)]
+    #[arg(long, allow_negative_numbers = true)]
     file_id: Option<i64>,
     #[command(flatten)]
     page: Page,
@@ -67,9 +77,9 @@ enum Action {
     /// Decode one inline hex field into a new raw binary file.
     Extract {
         file: PathBuf,
-        #[arg(long, default_value="_typelessdata")]
+        #[arg(long, default_value = "_typelessdata")]
         field: String,
-        #[arg(long, allow_negative_numbers=true)]
+        #[arg(long, allow_negative_numbers = true)]
         file_id: Option<i64>,
         #[arg(long)]
         out: PathBuf,
@@ -89,7 +99,10 @@ enum Action {
     /// Look up which file a GUID belongs to.
     Resolve { guid: String },
     /// List files that failed to parse cleanly.
-    Errors { #[command(flatten)] page: Page },
+    Errors {
+        #[command(flatten)]
+        page: Page,
+    },
 }
 
 fn emit(record: &impl Serialize) -> Result<()> {
@@ -159,7 +172,10 @@ fn leaf_to_json(node: &UnityNode, full: bool) -> Value {
 /// Count `{fileID: ...}` references anywhere in the object tree.
 fn count_refs(node: &UnityNode) -> usize {
     let here = PPtr::from_node(node).map_or(0, |p| (!p.is_null()) as usize);
-    here + node.children_iter().map(|(_, c)| count_refs(c)).sum::<usize>()
+    here + node
+        .children_iter()
+        .map(|(_, c)| count_refs(c))
+        .sum::<usize>()
 }
 
 fn object_row(file: &str, obj: &unity_parse::Object) -> Value {
@@ -182,7 +198,15 @@ fn parse(args: Parse, _db: Option<&Path>) -> Result<()> {
         .filter_map(Document::as_object)
         .filter(|d| query.file_id.is_none() || query.file_id == Some(d.anchor))
         .filter(|d| query.class.as_ref().is_none_or(|c| *c == d.object_name))
-        .filter(|d| args.field.as_ref().is_none_or(|f| d.data.child(f).is_some()))
+        .filter(|d| {
+            args.field.as_ref().is_none_or(|f| {
+                d.data
+                    .children
+                    .first()
+                    .and_then(|root| root.child(f))
+                    .is_some()
+            })
+        })
         .skip(query.page.offset as usize)
         .take(query.page.count() as usize)
     {
@@ -193,7 +217,9 @@ fn parse(args: Parse, _db: Option<&Path>) -> Result<()> {
         if args.summary {
             row["ref_count"] = count_refs(&doc.data).into();
         } else if let Some(f) = &args.field {
-            let node = doc.data.child(f).unwrap();
+            let Some(node) = doc.data.children.first().and_then(|root| root.child(f)) else {
+                continue;
+            };
             row["field"] = f.as_str().into();
             row["data"] = node_to_json(node, args.full);
         } else {
@@ -202,14 +228,21 @@ fn parse(args: Parse, _db: Option<&Path>) -> Result<()> {
         emit(&row)?;
         found += 1;
     }
-    ensure!(found != 0 || query.page.offset > 0, "no matching Unity object or field");
+    ensure!(
+        found != 0 || query.page.offset > 0,
+        "no matching Unity object or field"
+    );
     Ok(())
 }
 
 /// Decode a hex text field ("00ff0180...") into bytes.
 fn decode_hex(s: &str) -> Result<Vec<u8>> {
     let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    ensure!(clean.len() % 2 == 0, "hex field has odd length {}", clean.len());
+    ensure!(
+        clean.len().is_multiple_of(2),
+        "hex field has odd length {}",
+        clean.len()
+    );
     (0..clean.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).context("invalid hex digit"))
@@ -220,7 +253,12 @@ fn run(cli: Cli) -> Result<()> {
     let db = cli.db.as_deref();
     match cli.action {
         Action::Parse(args) => parse(args, db),
-        Action::Extract { file, field, file_id, out } => {
+        Action::Extract {
+            file,
+            field,
+            file_id,
+            out,
+        } => {
             let data = parse_file(&file)?;
             let mut matches = data
                 .documents
@@ -229,14 +267,18 @@ fn run(cli: Cli) -> Result<()> {
                 .filter(|d| file_id.is_none() || Some(d.anchor) == file_id)
                 .filter(|d| d.data.child(&field).is_some());
             let doc = matches.next().context("no matching object or field")?;
-            ensure!(matches.next().is_none(), "multiple matching objects; specify --file-id");
+            ensure!(
+                matches.next().is_none(),
+                "multiple matching objects; specify --file-id"
+            );
             let text = doc
                 .data
                 .child(&field)
                 .and_then(|n| n.value.as_str())
                 .with_context(|| format!("field {field} is not a text (hex) value"))?;
             let bytes = decode_hex(text)?;
-            let mut dest = std::fs::File::create_new(&out).with_context(|| out.display().to_string())?;
+            let mut dest =
+                std::fs::File::create_new(&out).with_context(|| out.display().to_string())?;
             dest.write_all(&bytes)?;
             emit(&json!({"out":out, "bytes":bytes.len(), "field":field, "file_id":doc.anchor}))
         }
@@ -267,7 +309,11 @@ fn cmd_index(root: &Path, db: Option<&Path>) -> Result<()> {
     let mut files_seen = 0usize;
     let mut files_indexed = 0usize;
     let mut errors: Vec<String> = Vec::new();
-    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         let path = entry.path();
         if !path.is_file() || unity_parse::classify_extension(path).is_none() {
             continue;
@@ -315,22 +361,36 @@ fn cmd_find(db: Option<&Path>, sel: &Select, path: Option<&str>) -> Result<()> {
          JOIN files ON files.guid = objects.file_guid WHERE 1=1",
     );
     if let Some(c) = &sel.class {
-        sql.push_str(&format!(" AND objects.class_name = '{}'", c.replace('\'', "''")));
+        sql.push_str(&format!(
+            " AND objects.class_name = '{}'",
+            c.replace('\'', "''")
+        ));
     }
     if let Some(fid) = sel.file_id {
         sql.push_str(&format!(" AND objects.anchor = {fid}"));
     }
     if let Some(p) = path {
-        sql.push_str(&format!(" AND files.path LIKE '%{}%'", p.replace('\'', "''")));
+        sql.push_str(&format!(
+            " AND files.path LIKE '%{}%'",
+            p.replace('\'', "''")
+        ));
     }
     sql.push_str(&format!(
         " LIMIT {} OFFSET {}",
-        if sel.page.limit == 0 { -1 } else { sel.page.limit as i64 },
+        if sel.page.limit == 0 {
+            -1
+        } else {
+            sel.page.limit as i64
+        },
         sel.page.offset
     ));
     let rows = index
         .raw_query(&sql, |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     ensure!(!rows.is_empty(), "no matching Unity object");
@@ -364,7 +424,11 @@ fn cmd_errors(db: Option<&Path>, page: &Page) -> Result<()> {
         .raw_query(
             &format!(
                 "SELECT path FROM files WHERE documents = 0 LIMIT {} OFFSET {}",
-                if page.limit == 0 { -1 } else { page.limit as i64 },
+                if page.limit == 0 {
+                    -1
+                } else {
+                    page.limit as i64
+                },
                 page.offset
             ),
             |r| r.get::<_, String>(0),
@@ -379,7 +443,12 @@ fn cmd_errors(db: Option<&Path>, page: &Page) -> Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) => ExitCode::SUCCESS,
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("{}", json!({"error":format!("{e:#}")}));
             ExitCode::FAILURE

@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 /// Tag carried by a Unity YAML node: the per-document `!u!<class>` tag id,
 /// or `Untagged` for plain YAML values. Tracking it on the node means the
 /// JSON does not need an extra `anchorToClass` side table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", untagged)]
 pub enum UnityTag {
     /// Plain YAML scalar/map/sequence with no `!u!` class tag.
+    #[default]
     Untagged,
     /// Carries the `!u!<n>` class id found on the document header.
     Class(u32),
@@ -44,12 +45,6 @@ impl<'de> Deserialize<'de> for UnityTag {
     }
 }
 
-impl Default for UnityTag {
-    fn default() -> Self {
-        UnityTag::Untagged
-    }
-}
-
 impl UnityTag {
     pub fn class_id(self) -> Option<i64> {
         match self {
@@ -60,9 +55,10 @@ impl UnityTag {
 }
 
 /// Scalar values of a Unity YAML document.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum UnityValue {
+    #[default]
     Null,
     Bool(bool),
     Int(i64),
@@ -88,8 +84,15 @@ impl UnityValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             UnityValue::Int(v) => Some(*v),
-            UnityValue::UInt(v) => i64::try_from(*v).ok().or(Some(*v as i64)),
-            UnityValue::Float(v) if v.fract() == 0.0 => Some(*v as i64),
+            UnityValue::UInt(v) => i64::try_from(*v).ok(),
+            UnityValue::Float(v)
+                if v.is_finite()
+                    && v.fract() == 0.0
+                    && *v >= i64::MIN as f64
+                    && *v < 9_223_372_036_854_775_808.0 =>
+            {
+                Some(*v as i64)
+            }
             _ => None,
         }
     }
@@ -114,12 +117,6 @@ impl UnityValue {
 
     pub fn is_null(&self) -> bool {
         matches!(self, UnityValue::Null)
-    }
-}
-
-impl Default for UnityValue {
-    fn default() -> Self {
-        UnityValue::Null
     }
 }
 
@@ -370,6 +367,25 @@ mod tests {
             m.float(&["Material", "m_SavedProperties", "m_Floats", "_Glossiness"]),
             Some(0.5)
         );
+    }
+
+    #[test]
+    fn as_i64_boundaries() {
+        assert_eq!(UnityValue::Int(i64::MIN).as_i64(), Some(i64::MIN));
+        assert_eq!(UnityValue::UInt(u64::MAX).as_i64(), None);
+        assert_eq!(UnityValue::UInt(i64::MAX as u64).as_i64(), Some(i64::MAX));
+        assert_eq!(UnityValue::Float(f64::NAN).as_i64(), None);
+        assert_eq!(UnityValue::Float(f64::INFINITY).as_i64(), None);
+        assert_eq!(UnityValue::Float(-f64::INFINITY).as_i64(), None);
+        assert_eq!(UnityValue::Float(-1.5).as_i64(), None);
+        assert_eq!(UnityValue::Float(0.0).as_i64(), Some(0));
+        assert_eq!(UnityValue::Float(i64::MAX as f64).as_i64(), None);
+        assert_eq!(
+            UnityValue::Float(9_223_372_036_854_774_784.0).as_i64(),
+            Some(9_223_372_036_854_774_784_i64)
+        );
+        assert_eq!(UnityValue::Float((i64::MAX as f64) * 2.0).as_i64(), None);
+        assert_eq!(UnityValue::Str("3".into()).as_i64(), None);
     }
 
     #[test]

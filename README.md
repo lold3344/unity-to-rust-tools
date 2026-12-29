@@ -8,7 +8,7 @@ This is a parser and asset-inspection toolkit, not a Unity runtime or a general-
 
 The repository also contains read-only recovery exporters for selected Kerbal Space Program menu and loading data. They operate on a user's own local game installation; recovered game data and exported JSON/PNG files are not included in this repository and should remain outside it.
 
-## Product boundary and evidence
+## Product boundary
 
 `unity-parse` is an input/inspection stage, not an importer or runtime. Its JSON records serialized facts; it does not instantiate Unity objects, execute `MonoBehaviour` behavior, implement native components, or prove that dependencies resolve. Consumers should label parsed, resolved, lowered, rendered, and behaviorally implemented objects separately. A parse/index success must not be reported as implementation success.
 
@@ -16,8 +16,8 @@ Outputs are UTF-8 JSON Lines in the CLI. The Rust `Document` JSON representation
 
 ## Validation policy and limits
 
-Validation is bounded, not an exhaustive Unity conformance proof. The parser defaults to a 256 MiB input cap; generated mutation tests cover a small fixed set of malformed headers, malformed YAML bodies, duplicate/empty structures and valid neighbors, not all YAML grammars, encodings, nesting depths, or adversarial resource patterns. Python exporter tests use synthetic fixtures and do not verify a real game installation. Indexing currently rebuilds the database from the complete scanned tree, so stale deletes and renames disappear on a successful rebuild; individual I/O/parse failures are reported and can leave that rebuild incomplete. SQLite schema version is checked on open; incompatible versions are rejected rather than migrated.
+Validation is bounded, not an exhaustive Unity conformance proof. The parser defaults to a 256 MiB input cap; generated mutation tests cover a small fixed set of malformed headers, malformed YAML bodies, duplicate/empty structures and valid neighbors, not all YAML grammars, encodings, nesting depths, or adversarial resource patterns. Python exporter tests use synthetic fixtures and do not verify a real game installation. The `index` command rebuilds the database from the scanned tree by deleting the selected database before scanning. Per-file I/O and parse failures are reported, and the resulting index can be incomplete. SQLite schema version mismatches are rejected on open; no automatic migration is provided.
 
-Warnings are non-fatal unless a command exits unsuccessfully. CLI stdout contains only JSON Lines records; errors are emitted to stderr as JSON. A parse/index warning or successful parse is not evidence of reference resolution, lowering, rendering, or behavior implementation. The evidence command reports unassessed/negative categories explicitly instead of inferring success.
+CLI commands emit JSON Lines on stdout for successful records. Failures are printed to stderr as JSON by the `unity-parse` binary's top-level error handler; this does not define a separate warning channel. The `errors` subcommand lists files whose indexed document count is zero; it does not list files with partial parse-error records. There is no evidence subcommand. The index is a lookup aid and does not establish reference resolution, lowering, rendering, or behavior implementation.
 
 The project is released under the MIT License; see [LICENSE](LICENSE).

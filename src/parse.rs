@@ -9,18 +9,13 @@ use crate::model::{Document, FileData, MetaInfo, Object};
 use crate::values::{UnityNode, UnityValue};
 
 /// Policy for byte fields that exceed a length threshold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HugePolicy {
     /// Emit full bytes to the JSON output.
     Keep,
     /// Replace the bytes with a compact descriptor.
+    #[default]
     Summarize,
-}
-
-impl Default for HugePolicy {
-    fn default() -> Self {
-        HugePolicy::Summarize
-    }
 }
 
 /// Parse-time options.
@@ -90,8 +85,10 @@ pub fn parse_file_with_policy(path: impl AsRef<Path>, opts: &ParseOptions) -> Re
 
 /// Parse a `.meta` file's text directly.
 pub fn parse_meta_text(text: &str) -> MetaInfo {
-    let mut info = MetaInfo::default();
-    info.guid = guid_from_meta_text(text).unwrap_or_default();
+    let mut info = MetaInfo {
+        guid: guid_from_meta_text(text).unwrap_or_default(),
+        ..MetaInfo::default()
+    };
     // Cheap line-scan for the remaining root-level keys (importer name +
     // mainObjectFileID); .meta files are tiny, so a YAML parse would be
     // overkill and still needs a second pass for the importer-name key.
@@ -340,6 +337,15 @@ fn parse_one_document(text: &str, doc_line: usize) -> Result<Document> {
     if body.trim().is_empty() {
         return Err(Error::parse("empty Unity document body".into(), doc_line));
     }
+    if body.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(_, value)| value.trim_start().starts_with('*'))
+    }) {
+        return Err(Error::parse(
+            "YAML aliases are unsupported".into(),
+            doc_line,
+        ));
+    }
     let docs = yaml_rust2::YamlLoader::load_from_str(body)
         .map_err(|e| Error::parse(format!("YAML: {}", e), doc_line))?;
     if docs.len() != 1 {
@@ -368,7 +374,7 @@ fn parse_one_document(text: &str, doc_line: usize) -> Result<Document> {
             doc_line,
         ));
     }
-    let data = yaml_to_unity_node(&docs[0]);
+    let data = yaml_to_unity_node(&docs[0])?;
     Ok(Document::Object(Object {
         object_name,
         anchor,
@@ -415,6 +421,7 @@ fn parse_meta_documents(text: &str, _opts: &ParseOptions) -> Result<Vec<Document
     let data = docs
         .first()
         .map(yaml_to_unity_node)
+        .transpose()?
         .unwrap_or_else(|| UnityNode::root(""));
     Ok(vec![Document::Object(Object {
         object_name: "Meta".to_string(),
@@ -428,11 +435,11 @@ fn parse_meta_documents(text: &str, _opts: &ParseOptions) -> Result<Vec<Document
 // yaml-rust2 Yaml -> UnityNode conversion
 // ---------------------------------------------------------------------------
 
-fn yaml_to_unity_node(y: &yaml_rust2::Yaml) -> UnityNode {
+fn yaml_to_unity_node(y: &yaml_rust2::Yaml) -> Result<UnityNode> {
     use yaml_rust2::Yaml;
-    match y {
+    let node = match y {
         Yaml::Real(s) => UnityNode {
-            value: UnityValue::Float(s.parse::<f64>().unwrap_or(0.0)),
+            value: parse_real_scalar(s),
             ..UnityNode::default()
         },
         Yaml::String(s) => UnityNode {
@@ -448,32 +455,38 @@ fn yaml_to_unity_node(y: &yaml_rust2::Yaml) -> UnityNode {
             ..UnityNode::default()
         },
         Yaml::Null => UnityNode::default(),
-        Yaml::Array(items) => {
-            let children = items.iter().map(yaml_to_unity_node).collect();
-            UnityNode {
-                is_map: false,
-                children,
-                ..UnityNode::default()
-            }
-        }
+        Yaml::Array(items) => UnityNode {
+            is_map: false,
+            children: items
+                .iter()
+                .map(yaml_to_unity_node)
+                .collect::<Result<_>>()?,
+            ..UnityNode::default()
+        },
         Yaml::Hash(map) => {
             let children = map
                 .iter()
                 .map(|(k, v)| {
-                    let key = yaml_key_to_string(k);
-                    let mut node = yaml_to_unity_node(v);
-                    node.name = key;
-                    node
+                    let mut node = yaml_to_unity_node(v)?;
+                    node.name = yaml_key_to_string(k);
+                    Ok(node)
                 })
-                .collect();
+                .collect::<Result<_>>()?;
             UnityNode {
                 is_map: true,
                 children,
                 ..UnityNode::default()
             }
         }
-        Yaml::Alias(_) | Yaml::BadValue => UnityNode::default(),
-    }
+        Yaml::Alias(id) => {
+            return Err(Error::parse(
+                format!("YAML aliases are unsupported (alias {id})"),
+                1,
+            ))
+        }
+        Yaml::BadValue => return Err(Error::parse("invalid YAML value".to_string(), 1)),
+    };
+    Ok(node)
 }
 
 fn yaml_key_to_string(k: &yaml_rust2::Yaml) -> String {
@@ -485,6 +498,18 @@ fn yaml_key_to_string(k: &yaml_rust2::Yaml) -> String {
         Yaml::Boolean(b) => b.to_string(),
         _ => String::new(),
     }
+}
+
+fn parse_real_scalar(s: &str) -> UnityValue {
+    if matches!(
+        s.to_ascii_lowercase().as_str(),
+        ".inf" | "+.inf" | "-.inf" | ".nan" | "+.nan" | "-.nan"
+    ) {
+        return UnityValue::Str(s.to_string());
+    }
+    s.parse::<f64>()
+        .map(UnityValue::Float)
+        .unwrap_or_else(|_| UnityValue::Str(s.to_string()))
 }
 
 /// Best-effort numeric interpretation for plain YAML strings. Unity YAML
@@ -507,6 +532,13 @@ fn scalar_heuristic(s: &str) -> UnityValue {
     // Ints
     if let Ok(v) = s.parse::<i64>() {
         return UnityValue::Int(v);
+    }
+    // Preserve YAML special float spellings because JSON cannot represent them.
+    if matches!(
+        s.to_ascii_lowercase().as_str(),
+        ".inf" | "+.inf" | "-.inf" | ".nan" | "+.nan" | "-.nan"
+    ) {
+        return UnityValue::Str(s.to_string());
     }
     // Floats (must contain `.`, `e`/`E` to avoid swallowing big ints).
     if (s.contains('.') || s.contains('e') || s.contains('E'))

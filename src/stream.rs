@@ -7,17 +7,10 @@ use crate::model::{Document, FileData, Object};
 use crate::values::{PPtr, UnityNode};
 
 /// Parse stream options.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LoadOpts {
     /// When true, skip documents whose class is not in `classes`.
     pub parse_selected_classes_only: bool,
-}
-impl Default for LoadOpts {
-    fn default() -> Self {
-        LoadOpts {
-            parse_selected_classes_only: false,
-        }
-    }
 }
 
 /// A typed wrapper around one parsed object.

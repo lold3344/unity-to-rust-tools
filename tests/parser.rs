@@ -20,8 +20,8 @@ fn parse_docs(text: &str) -> Vec<Object> {
         .unwrap()
         .documents
         .into_iter()
-        .filter_map(|d| match d {
-            Document::Object(o) => Some(o),
+        .map(|d| match d {
+            Document::Object(o) => o,
             Document::Error(e) => panic!("unexpected error document: {}", e.error),
         })
         .collect()
@@ -46,6 +46,28 @@ fn unity_ids_stripped_components_and_pointers() {
     assert!(!game.is_null());
     let nothing = PPtr::from_node(fields(d).child("m_Nothing").unwrap()).unwrap();
     assert!(nothing.is_null());
+}
+
+#[test]
+fn cli_parse_field_reads_child_of_class_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("field.prefab");
+    std::fs::write(&path, "--- !u!1 &1\nGameObject:\n  m_Name: field-result\n").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_unity-parse"))
+        .arg("parse")
+        .arg(&path)
+        .arg("--field")
+        .arg("m_Name")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let row: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(row["field"], "m_Name");
+    assert_eq!(row["data"], "field-result");
 }
 
 #[test]
@@ -218,5 +240,108 @@ fn leaf_scalars_parse_unity_numeric_spellings() {
     assert_eq!(
         floats.child("_Hex").and_then(|n| n.value.as_i64()),
         Some(0x3f800000)
+    );
+}
+
+#[test]
+fn serialized_document_round_trip_preserves_order_spellings_and_error_records() {
+    let text = concat!(
+        "--- !u!21 &2100000\n",
+        "Material:\n  m_Name: 0003\n  ordered:\n    - first\n    - second\n",
+        "  m_Values:\n    _Gain: 0.1\n    _UInt: 18446744073709551615\n    _Bytes: [0, 255, 1]\n    _Bits: 0x3f800000\n",
+        "--- !u!x &bad\nMaterial: {m_Name: broken}\n",
+    );
+    let mut file = parse_str(text, "roundtrip.mat").unwrap();
+    file.meta_info.guid = "0123456789abcdef0123456789abcdef".into();
+    file.meta_info.importer = "NativeFormatImporter".into();
+    let json = serde_json::to_string(&file).unwrap();
+    let restored: unity_parse::FileData = serde_json::from_str(&json).unwrap();
+    let restored_json = serde_json::to_string(&restored).unwrap();
+    assert_eq!(restored_json, json);
+    assert_eq!(restored.file, file.file);
+    assert_eq!(restored.extension, file.extension);
+    assert_eq!(restored.meta_info.guid, file.meta_info.guid);
+    assert_eq!(restored.meta_info.importer, file.meta_info.importer);
+    assert_eq!(restored.documents.len(), 2);
+    assert!(restored.documents[0].as_object().is_some(), "{json}");
+    let object = restored.documents[0].as_object().unwrap();
+    assert_eq!(object.object_name, "Material");
+    assert_eq!(object.anchor, 2_100_000);
+    assert_eq!(object.line, 1);
+    let object_fields = &object.data.children[0].children;
+    assert_eq!(
+        object_fields
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m_Name", "ordered", "m_Values"]
+    );
+    assert_eq!(object_fields[0].value.as_i64(), Some(3));
+    assert_eq!(
+        object_fields[1]
+            .children
+            .iter()
+            .map(|n| n.value.as_str())
+            .collect::<Vec<_>>(),
+        vec![Some("first"), Some("second")]
+    );
+    let values = &object_fields[2].children;
+    assert_eq!(values[0].value.as_f64(), Some(0.1));
+    assert!(
+        matches!(values[1].value, unity_parse::UnityValue::Float(value) if value > i64::MAX as f64)
+    );
+    assert_eq!(
+        values[2]
+            .children
+            .iter()
+            .map(|node| node.value.as_i64())
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(255), Some(1)]
+    );
+    assert_eq!(values[3].value.as_i64(), Some(0x3f800000));
+    let error = match &restored.documents[1] {
+        Document::Error(error) => error,
+        Document::Object(_) => panic!("bad header should remain an error variant"),
+    };
+    assert_eq!(error.line, 12);
+    assert_eq!(error.anchor, -1);
+}
+
+#[test]
+fn yaml_alias_does_not_silently_become_null() {
+    let text = "--- !u!1 &1\nGameObject:\n  base: &anchor {m_Name: fixture}\n  alias: *anchor\n  after: 2\n--- !u!1 &2\nGameObject:\n  m_Name: ok\n";
+    let file = parse_str(text, "alias.unity").unwrap();
+    assert_eq!(file.documents.len(), 2);
+    assert!(file.documents[0].is_error());
+    assert!(file.documents[1].as_object().is_some());
+}
+
+#[test]
+fn signed_and_upper_case_special_floats_round_trip_as_strings() {
+    let text = "--- !u!1 &1\nGameObject:\n  a: +.INF\n  b: -.NaN\n  c: +NaN\n  d: -NaN\n";
+    let file = parse_str(text, "special.unity").unwrap();
+    let json = serde_json::to_string(&file).unwrap();
+    assert!(!json.contains("null"));
+    let restored: unity_parse::FileData = serde_json::from_str(&json).unwrap();
+    let fields = fields(restored.documents[0].as_object().unwrap());
+    assert_eq!(fields.child("a").unwrap().value.as_str(), Some("+.INF"));
+    assert_eq!(fields.child("b").unwrap().value.as_str(), Some("-.NaN"));
+    assert_eq!(fields.child("c").unwrap().value.as_str(), Some("+NaN"));
+    assert_eq!(fields.child("d").unwrap().value.as_str(), Some("-NaN"));
+}
+
+#[test]
+fn unity_real_spellings_are_tolerated_without_losing_text() {
+    let text = "--- !u!1 &1\nGameObject:\n  a: .inf\n  b: -.inf\n  c: .nan\n  d: +.NaN\n  e: -.NAN\n  f: .INF\n  g: not-a-number\n";
+    let file = parse_str(text, "real.unity").unwrap();
+    let fields = fields(file.documents[0].as_object().unwrap());
+    assert_eq!(fields.child("a").unwrap().value.as_str(), Some(".inf"));
+    assert_eq!(fields.child("b").unwrap().value.as_str(), Some("-.inf"));
+    for (key, spelling) in [("c", ".nan"), ("d", "+.NaN"), ("e", "-.NAN"), ("f", ".INF")] {
+        assert_eq!(fields.child(key).unwrap().value.as_str(), Some(spelling));
+    }
+    assert_eq!(
+        fields.child("g").unwrap().value.as_str(),
+        Some("not-a-number")
     );
 }
